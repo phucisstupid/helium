@@ -1,0 +1,32 @@
+name: Sidebar DMG for Apple Silicon
+
+on:
+  push:
+    branches: [codex/sidebar-macos-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sidebar-arm64
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/mac-build-step.yml
+    with:
+      phase: 1
+
+  resume:
+    needs: build
+    if: needs.build.outputs.progress == 'running'
+    uses: ./.github/workflows/mac-build-step.yml
+    with:
+      phase: 2
+
+  finish:
+    needs: resume
+    if: needs.resume.outputs.progress == 'running'
+    uses: ./.github/workflows/mac-build-step.yml
+    with:
+      phase: 3

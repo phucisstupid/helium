@@ -1,0 +1,153 @@
+name: Build Helium for arm64
+
+on:
+  workflow_call:
+    inputs:
+      phase:
+        type: number
+        required: true
+    outputs:
+      progress:
+        value: ${{ jobs.macos.outputs.progress }}
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 360
+    outputs:
+      progress: ${{ steps.build.outputs.status }}
+    env:
+      MAC_SOURCE: d6a2a06c2554c94515d7b16badcbbc8d8ef192a5
+      PR_SOURCE: 4541fccee51a3f48a404dbd5d9a0af230de378f3
+      DMG: Helium-Sidebar-3239-arm64.dmg
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the Helium macOS build tools
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: imputnet/helium-macos
+          ref: ${{ env.MAC_SOURCE }}
+          persist-credentials: false
+
+      - name: Check out the sidebar revision from the fork
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: phucisstupid/helium
+          path: helium-chromium
+          ref: ${{ env.PR_SOURCE }}
+          persist-credentials: false
+
+      - name: Verify source and architecture
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$MAC_SOURCE"
+          test "$(git -C helium-chromium rev-parse HEAD)" = "$PR_SOURCE"
+          grep -Fx 'helium/ui/layout/sidebar-address-bar.patch' helium-chromium/patches/series
+          cat helium-chromium/chromium_version.txt
+          df -h .
+
+      - name: Set up Xcode, Metal and build dependencies
+        uses: ./.github/actions/prepare-environment
+
+      - name: Apply the Helium patches and configure Chromium
+        if: inputs.phase == 1
+        run: |
+          source ./devutils/shared.sh
+          prepare_sources
+          rm -rf -- "$GITHUB_WORKSPACE/build/download_cache"
+          df -h .
+          configure_build arm64 ci
+
+      - name: Download the previous build if it ran out of time
+        if: inputs.phase > 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: arm64-checkpoint
+
+      - name: Verify and unpack build state
+        if: inputs.phase > 1
+        run: ./github_unpack_archive.sh
+
+      - name: Compile Helium
+        id: build
+        run: ./github_build.sh arm64
+
+      - name: Checkpoint the compiler output before the job limit
+        if: steps.build.outputs.status == 'running'
+        env:
+          PHASE: ${{ inputs.phase }}
+        run: |
+          if [ "$PHASE" -ge 3 ]; then
+            echo "::error::Compilation did not finish within three build phases."
+            exit 1
+          fi
+          tar -C build -cf - src | zstd -T0 -5 -o build_src.tar.zst
+          sha256sum build_src.tar.zst > sums.txt
+
+      - name: Save build state for the next job
+        if: steps.build.outputs.status == 'running'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: arm64-checkpoint
+          path: |
+            build_src.tar.zst
+            sums.txt
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Ad hoc sign and package the Apple Silicon app
+        if: steps.build.outputs.status == 'finished'
+        run: |
+          cd build/src
+          app=out/Default/Helium.app
+          lipo -verify_arch arm64 "$app/Contents/MacOS/Helium"
+          export OUT_DMG_PATH="$GITHUB_WORKSPACE/$DMG"
+          "$GITHUB_WORKSPACE/sign_and_package_app.sh"
+          codesign --verify --deep --strict "$app"
+          hdiutil verify "$OUT_DMG_PATH"
+          cd "$GITHUB_WORKSPACE"
+          shasum -a 256 "$DMG" | tee "$RUNNER_TEMP/dmg.sha256"
+
+      - name: Upload the test DMG
+        if: steps.build.outputs.status == 'finished'
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: ${{ env.DMG }}
+          archive: false
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Show the download link and checksum
+        if: steps.build.outputs.status == 'finished'
+        env:
+          DOWNLOAD_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          {
+            echo "### [Download $DMG]($DOWNLOAD_URL)"
+            echo
+            echo "Apple Silicon test build of $PR_SOURCE. Ad hoc signed without Apple notarization."
+            echo
+            echo "SHA-256"
+            echo
+            sed 's/^/    /' "$RUNNER_TEMP/dmg.sha256"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check startup with a disposable vertical tabs profile
+        if: steps.build.outputs.status == 'finished'
+        run: |
+          profile="$RUNNER_TEMP/sidebar-test"
+          mkdir -p "$profile/Default"
+          echo '{"helium":{"browser":{"layout":2,"sidebar_toolbar":true}}}' > "$profile/Default/Preferences"
+          timeout 120s build/src/out/Default/Helium.app/Contents/MacOS/Helium \
+            --headless --no-first-run --no-default-browser-check --use-mock-keychain \
+            --user-data-dir="$profile" --disable-background-networking --disable-sync \
+            --dump-dom 'data:text/html,<title>HeliumSidebarTest</title>' > "$RUNNER_TEMP/page.html"
+          grep -F '<title>HeliumSidebarTest</title>' "$RUNNER_TEMP/page.html"
