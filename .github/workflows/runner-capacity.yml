@@ -1,11 +1,18 @@
 name: Check Windows x64 build capacity
-on:
+run-name: Measure standard Windows x64 runner for PR 3239
+"on":
   push:
-    branches: [ci/helium-win64-probe-b22d3e0]
+    branches:
+      - 'ci/helium-win64-probe-b22d3e0'
 permissions: {}
 jobs:
   capacity:
-    if: github.repository == 'phucisstupid/helium' && !github.event.repository.private && github.run_attempt == 1
+    # Only the push directly following probe setup may allocate a runner.
+    if: >-
+      github.repository == 'phucisstupid/helium' &&
+      github.event.repository.private == false &&
+      github.event.before == 'b53f3e648b797d9c6e1f217563cd37eacd3d6859' &&
+      github.run_attempt == 1
     runs-on: windows-2025
     timeout-minutes: 5
     steps:
@@ -23,6 +30,7 @@ jobs:
           }
           $python = Get-Command python.exe -ErrorAction SilentlyContinue
           $report = [ordered]@{
+            imageVersion = $env:ImageVersion
             windows = $os.Caption
             arch = $env:RUNNER_ARCH
             cpuCount = [Environment]::ProcessorCount
@@ -32,6 +40,7 @@ jobs:
               [ordered]@{drive=$_.DeviceID; format=$_.FileSystem; freeGiB=[math]::Round($_.FreeSpace / 1GB, 1)}
             })
             sdk28000 = Test-Path "$kit\Include\10.0.28000.0\um\Windows.h"
+            sdk28000Lib = Test-Path "$kit\Lib\10.0.28000.0\um\x64\kernel32.lib"
             sdkVersions = @(Get-ChildItem "$kit\Include" -Directory -Name -ErrorAction SilentlyContinue)
             sdkDebuggers = Test-Path "$kit\Debuggers\x64\dbghelp.dll"
             vsCppWithMFC = $vsCpp
