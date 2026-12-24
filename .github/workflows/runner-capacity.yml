@@ -1,0 +1,48 @@
+name: Check Windows x64 build capacity
+on:
+  push:
+    branches: [ci/helium-win64-probe-b22d3e0]
+permissions: {}
+jobs:
+  capacity:
+    if: github.repository == 'phucisstupid/helium' && !github.event.repository.private && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Measure available space, processor count, memory and toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $kit = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsCpp = 'missing'
+          if (Test-Path $vswhere) {
+            $installed = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.ATLMFC -property installationVersion
+            if ($installed) { $vsCpp = $installed }
+          }
+          $python = Get-Command python.exe -ErrorAction SilentlyContinue
+          $report = [ordered]@{
+            windows = $os.Caption
+            arch = $env:RUNNER_ARCH
+            cpuCount = [Environment]::ProcessorCount
+            memoryGiB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+            availableGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
+            volumes = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+              [ordered]@{drive=$_.DeviceID; format=$_.FileSystem; freeGiB=[math]::Round($_.FreeSpace / 1GB, 1)}
+            })
+            sdk28000 = Test-Path "$kit\Include\10.0.28000.0\um\Windows.h"
+            sdkVersions = @(Get-ChildItem "$kit\Include" -Directory -Name -ErrorAction SilentlyContinue)
+            sdkDebuggers = Test-Path "$kit\Debuggers\x64\dbghelp.dll"
+            vsCppWithMFC = $vsCpp
+            pythonDefault = if ($python) { & python.exe -I -c "import platform; print(platform.python_version())" } else { 'missing' }
+            python312x64 = Test-Path "$env:RUNNER_TOOL_CACHE\Python\3.12.*\x64\python.exe"
+            git = [bool](Get-Command git.exe -ErrorAction SilentlyContinue)
+            curl = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)
+            zstd = [bool](Get-Command zstd.exe -ErrorAction SilentlyContinue)
+            sevenZip = [bool](Get-Command 7z.exe -ErrorAction SilentlyContinue)
+          }
+          $json = $report | ConvertTo-Json -Depth 4
+          Write-Output $json
+          'Windows x64 capacity' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY
+          $json -split [Environment]::NewLine | ForEach-Object { "    $_" } | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
